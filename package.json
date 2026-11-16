@@ -1,0 +1,14 @@
+{
+  "name": "durableflow",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "db:migrate": "npm run migrate --workspace @durableflow/database",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}
