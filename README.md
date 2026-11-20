@@ -1,6 +1,6 @@
 # DurableFlow
 
-DurableFlow is a learning project for a durable job and workflow execution system. The current slice provides a job API and a simple worker for `demo.add` and `demo.sleep`. PostgreSQL stores jobs, attempts, and ordered events.
+DurableFlow is a learning project for a durable job and workflow execution system. The current slice provides a job API and a simple worker for `demo.add`, `demo.sleep`, and `demo.flaky`. PostgreSQL stores jobs, attempts, and ordered events.
 
 ## Prerequisites
 
@@ -35,7 +35,7 @@ Run the real-PostgreSQL integration tests after starting the database:
 npm run test:integration
 ```
 
-The tests create and remove isolated schemas. They cover job creation, rollback, event ordering, lease renewal, stale claims, and worker-crash recovery. The crash test manually expires the lease to avoid a five-minute wait. The database user needs permission to create schemas.
+The tests create and remove isolated schemas. They cover job creation, rollback, event ordering, lease renewal, stale claims, worker-crash recovery, and concurrent processing by three worker processes. The concurrency test checks six jobs, observes three distinct active workers, and checks each job has one successful attempt. The crash test manually expires the lease to avoid a five-minute wait. The database user needs permission to create schemas.
 
 ## Submit a job
 
@@ -61,15 +61,19 @@ A successful submission creates a real database record, including when using the
 npm run dev:worker
 ```
 
-The worker polls for pending `demo.add` and `demo.sleep` jobs, creates an attempt, executes the handler, and records the result and events. It also processes existing pending jobs of these types. A non-finite sum or invalid stored payload fails without a retry.
+The worker polls for pending `demo.add`, `demo.sleep`, and `demo.flaky` jobs, creates an attempt, executes the handler, and records the result and events. It also processes existing pending jobs of these types. A non-finite sum or invalid stored payload fails without a retry.
+
+To observe a temporary failure and retry, submit `{"jobType":"demo.flaky","payload":{"failAttempts":1},"maxAttempts":3}`. The handler intentionally fails its first attempt and succeeds on its second. Inspect the event history to see `attempt.failed` and `job.retry_scheduled` before the next attempt. Set `failAttempts` to 3 with `maxAttempts` set to 2 to see the job exhaust its attempts.
+
+A retryable failure or expired lease sets `run_at` in the future: 1 second after attempt 1, 2 seconds after attempt 2, 4 seconds after attempt 3, doubling up to 30 seconds. Workers only claim the retry once it is due, and polling can add a small delay. The current fixed schedule has no random jitter, so simultaneous failures may retry together. A non-retryable failure ends the job immediately.
 
 To observe a running job, submit `{"jobType":"demo.sleep","payload":{"durationMs":10000}}`. Fetch its job ID while it waits; the status should be `running`. After it finishes, the status is `succeeded` and the result contains `{"durationMs":10000}`. The worker processes one job at a time, so other jobs wait while it sleeps.
 
 The current worker is a learning slice. It gives each attempt a five-minute lease and renews that lease every 30 seconds while the handler runs. If the worker loses its claim or cannot renew it, the sleep handler is interrupted and the worker does not save its result. Other handlers must cooperate with cancellation; a lease cannot stop arbitrary external work.
 
-Between jobs, each worker checks for one expired lease and recovers it. Recovery marks the attempt expired and either schedules an immediate retry or fails the job when `maxAttempts` is exhausted. If all workers are stopped, recovery waits for one to start. A busy worker checks again only after its current handler ends. Jobs already running with expired leases can therefore be recovered when a worker starts. A retry can repeat external side effects; handlers must use appropriate idempotency protections. Database unavailability or a blocked event loop can prevent heartbeats and delay recovery.
+Between jobs, each worker checks for one expired lease and recovers it. Recovery marks the attempt expired and either schedules a retry with backoff or fails the job when `maxAttempts` is exhausted. If all workers are stopped, recovery waits for one to start. A busy worker checks again only after its current handler ends. Jobs already running with expired leases can therefore be recovered when a worker starts. A retry can repeat external side effects; handlers must use appropriate idempotency protections. Database unavailability or a blocked event loop can prevent heartbeats and delay recovery.
 
-This is not a complete distributed execution guarantee: retries have no backoff yet, failure handling is limited, and broader multi-worker and crash scenarios need more testing. Heartbeats are not written as history events.
+This is not a complete distributed execution guarantee: retry delays have no jitter yet, failure handling is limited, and broader multi-worker and crash scenarios need more testing. The concurrency test is a correctness check, not a throughput benchmark. Heartbeats are not written as history events.
 
 To inspect a job, replace `JOB_ID` with the ID returned by the submission:
 

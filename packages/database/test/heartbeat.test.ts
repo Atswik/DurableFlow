@@ -55,6 +55,7 @@ test("a stale token or expired claim cannot renew", async () => {
   await pool.query("UPDATE jobs SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1", [job.id]);
   assert.equal(await renewLease(pool, claim), false);
   assert.equal(await recoverExpiredJob(pool, "test-recovery"), job.id);
+  await pool.query("UPDATE jobs SET run_at = clock_timestamp() - interval '1 second' WHERE id = $1", [job.id]);
   const next = await claimJob(pool, "worker-b");
   assert.ok(next);
   assert.equal(await renewLease(pool, claim), false);

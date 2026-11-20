@@ -12,9 +12,10 @@ type JobEvent =
   | { type: "attempt.started"; attemptId: string; workerId: string; details: { attemptNo: number } }
   | { type: "attempt.succeeded"; attemptId: string; workerId: string; details: { attemptNo: number } }
   | { type: "job.succeeded"; attemptId: string; workerId: string; details: { attemptNo: number } }
-  | { type: "attempt.failed"; attemptId: string; workerId: string; details: { code: string; retryable: false } }
+  | { type: "attempt.failed"; attemptId: string; workerId: string; details: { code: string; retryable: boolean } }
   | { type: "job.failed"; attemptId: string; workerId: string; details: { reason: string } }
   | { type: "attempt.lease_expired"; attemptId: string; recoveryId: string; details: { previousWorkerId: string } }
+  | { type: "job.retry_scheduled"; workerId: string; details: { nextAttemptNo: number; runAt: string; backoffMs: number } }
   | { type: "job.retry_scheduled"; recoveryId: string; details: { nextAttemptNo: number; runAt: string; backoffMs: number } }
   | { type: "job.failed"; attemptId: string; recoveryId: string; details: { reason: string } };
 
@@ -69,7 +70,7 @@ export async function createJob(pool: Pool, input: CreateJobInput): Promise<{ id
 export async function getJob(pool: Pool, jobId: string) {
   const result = await pool.query(
     `SELECT j.id, j.job_type AS "jobType", j.payload, j.result, j.status,
-            j.max_attempts AS "maxAttempts", j.attempts_started AS "attemptsStarted",
+            j.max_attempts AS "maxAttempts", j.attempts_started AS "attemptsStarted", j.run_at AS "runAt",
             j.created_at AS "createdAt", j.updated_at AS "updatedAt",
             j.started_at AS "startedAt", j.finished_at AS "finishedAt",
             CASE WHEN a.id IS NULL THEN NULL ELSE jsonb_build_object(

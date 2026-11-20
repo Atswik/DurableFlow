@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
 import { appendJobEvent } from "./jobs.js";
 
-export type Claim = { id: string; attemptId: string; token: string; workerId: string; attemptNo: number; jobType: "demo.add" | "demo.sleep"; payload: unknown };
+export type Claim = { id: string; attemptId: string; token: string; workerId: string; attemptNo: number; jobType: "demo.add" | "demo.sleep" | "demo.flaky"; payload: unknown };
 
 export async function claimJob(pool: Pool, workerId: string, leaseMs = 300_000): Promise<Claim | null> {
   if (!Number.isSafeInteger(leaseMs) || leaseMs <= 0) throw new Error("leaseMs must be a positive integer");
@@ -10,9 +10,9 @@ export async function claimJob(pool: Pool, workerId: string, leaseMs = 300_000):
   try {
     await client.query("BEGIN");
     // Lock only while assigning the attempt; never hold a transaction while executing a handler.
-    const selected = await client.query<{ id: string; job_type: "demo.add" | "demo.sleep"; payload: unknown; attempts_started: number }>(
+    const selected = await client.query<{ id: string; job_type: "demo.add" | "demo.sleep" | "demo.flaky"; payload: unknown; attempts_started: number }>(
       `SELECT id, job_type, payload, attempts_started FROM jobs
-       WHERE tenant_id = 'local' AND job_type IN ('demo.add', 'demo.sleep') AND status IN ('pending', 'retry_wait') AND attempts_started < max_attempts AND run_at <= now()
+       WHERE tenant_id = 'local' AND job_type IN ('demo.add', 'demo.sleep', 'demo.flaky') AND status IN ('pending', 'retry_wait') AND attempts_started < max_attempts AND run_at <= now()
        ORDER BY priority DESC, run_at, created_at, id FOR UPDATE SKIP LOCKED LIMIT 1`,
     );
     const job = selected.rows[0];
@@ -56,7 +56,13 @@ export async function renewLease(pool: Pool, claim: Claim, leaseMs = 300_000): P
   } finally { client.release(); }
 }
 
-export async function finishJob(pool: Pool, claim: Claim, outcome: { result: Record<string, number> } | { error: string; code: string }): Promise<boolean> {
+// Deterministic exponential backoff. No jitter yet; simultaneous failures may retry together.
+export function retryDelayMs(attemptNo: number): number {
+  if (!Number.isSafeInteger(attemptNo) || attemptNo < 1) throw new Error("attemptNo must be a positive integer");
+  return Math.min(1000 * 2 ** Math.min(attemptNo - 1, 5), 30_000);
+}
+
+export async function finishJob(pool: Pool, claim: Claim, outcome: { result: Record<string, number> } | { error: string; code: string; retryable?: boolean }): Promise<boolean> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -65,13 +71,20 @@ export async function finishJob(pool: Pool, claim: Claim, outcome: { result: Rec
     // Fence completion using the matching token and a lease valid at the update.
     const success = "result" in outcome;
     const result = success ? outcome.result : null;
-    const updated = await client.query(`UPDATE jobs SET status = $4, result = $5::jsonb,
-      last_error = $6::jsonb, finished_at = now(), updated_at = now(),
-      worker_id = NULL, lease_token = NULL, lease_expires_at = NULL
+    const retryable = !success && outcome.retryable === true;
+    // Read the persisted attempt count and limit while holding the job lock.
+    const current = await client.query<{ attempts_started: number; max_attempts: number }>(
+      "SELECT attempts_started, max_attempts FROM jobs WHERE id = $1", [claim.id]);
+    const retry = retryable && current.rows.length > 0 && current.rows[0].attempts_started < current.rows[0].max_attempts;
+    const backoffMs = retry ? retryDelayMs(current.rows[0].attempts_started) : 0;
+    const updated = await client.query<{ run_at: Date }>(`UPDATE jobs SET status = $4, result = $5::jsonb,
+      last_error = $6::jsonb, finished_at = CASE WHEN $4 = 'retry_wait' THEN NULL ELSE now() END,
+      run_at = CASE WHEN $4 = 'retry_wait' THEN clock_timestamp() + $7 * interval '1 millisecond' ELSE run_at END,
+      updated_at = now(), worker_id = NULL, lease_token = NULL, lease_expires_at = NULL
       WHERE id = $1 AND status = 'running' AND current_attempt_id = $2
-        AND lease_token = $3 AND lease_expires_at > clock_timestamp() RETURNING id`,
-      [claim.id, claim.attemptId, claim.token, success ? 'succeeded' : 'failed',
-        JSON.stringify(result), success ? null : JSON.stringify({ code: outcome.code, message: outcome.error })]);
+        AND lease_token = $3 AND lease_expires_at > clock_timestamp() RETURNING run_at`,
+      [claim.id, claim.attemptId, claim.token, success ? 'succeeded' : retry ? 'retry_wait' : 'failed',
+        JSON.stringify(result), success ? null : JSON.stringify({ code: outcome.code, message: outcome.error }), backoffMs]);
     if (!updated.rowCount) { await client.query("ROLLBACK"); return false; }
     await client.query(`UPDATE job_attempts SET status = $2, ended_at = now(),
       duration_ms = GREATEST(0, floor(extract(epoch FROM (clock_timestamp() - started_at)) * 1000))::bigint,
@@ -81,8 +94,14 @@ export async function finishJob(pool: Pool, claim: Claim, outcome: { result: Rec
       await appendJobEvent(client, claim.id, { type: 'attempt.succeeded', attemptId: claim.attemptId, workerId: claim.workerId, details: { attemptNo: claim.attemptNo } });
       await appendJobEvent(client, claim.id, { type: 'job.succeeded', attemptId: claim.attemptId, workerId: claim.workerId, details: { attemptNo: claim.attemptNo } });
     } else {
-      await appendJobEvent(client, claim.id, { type: 'attempt.failed', attemptId: claim.attemptId, workerId: claim.workerId, details: { code: outcome.code, retryable: false } });
-      await appendJobEvent(client, claim.id, { type: 'job.failed', attemptId: claim.attemptId, workerId: claim.workerId, details: { reason: 'invalid_input_or_result' } });
+      await appendJobEvent(client, claim.id, { type: 'attempt.failed', attemptId: claim.attemptId, workerId: claim.workerId, details: { code: outcome.code, retryable } });
+      if (retry) {
+        await appendJobEvent(client, claim.id, { type: 'job.retry_scheduled', workerId: claim.workerId,
+          details: { nextAttemptNo: current.rows[0].attempts_started + 1, runAt: updated.rows[0].run_at.toISOString(), backoffMs } });
+      } else {
+        await appendJobEvent(client, claim.id, { type: 'job.failed', attemptId: claim.attemptId, workerId: claim.workerId,
+          details: { reason: retryable ? 'attempts_exhausted' : 'non_retryable' } });
+      }
     }
     await client.query("COMMIT");
     return true;
@@ -116,18 +135,18 @@ export async function recoverExpiredJob(pool: Pool, recoveryId: string): Promise
     if (!attempt.rowCount) throw new Error(`Running attempt missing or inconsistent for job ${job.id}`);
 
     const retry = job.attempts_started < job.max_attempts;
-    // ponytail: retry immediately for the first recovery slice; add bounded backoff in M2.
+    const backoffMs = retry ? retryDelayMs(job.attempts_started) : 0;
     const updated = await client.query<{ run_at: Date }>(`UPDATE jobs SET status = $2,
-      run_at = CASE WHEN $2 = 'retry_wait' THEN now() ELSE run_at END,
+      run_at = CASE WHEN $2 = 'retry_wait' THEN clock_timestamp() + $3 * interval '1 millisecond' ELSE run_at END,
       finished_at = CASE WHEN $2 = 'failed' THEN now() ELSE NULL END,
       last_error = '{"code":"LEASE_EXPIRED","message":"Worker lease expired"}'::jsonb,
       worker_id = NULL, lease_token = NULL, lease_expires_at = NULL, updated_at = now()
-      WHERE id = $1 RETURNING run_at`, [job.id, retry ? 'retry_wait' : 'failed']);
+      WHERE id = $1 RETURNING run_at`, [job.id, retry ? 'retry_wait' : 'failed', backoffMs]);
     await appendJobEvent(client, job.id, { type: 'attempt.lease_expired', attemptId: job.current_attempt_id,
       recoveryId, details: { previousWorkerId: job.worker_id } });
     if (retry) {
       await appendJobEvent(client, job.id, { type: 'job.retry_scheduled', recoveryId,
-        details: { nextAttemptNo: job.attempts_started + 1, runAt: updated.rows[0].run_at.toISOString(), backoffMs: 0 } });
+        details: { nextAttemptNo: job.attempts_started + 1, runAt: updated.rows[0].run_at.toISOString(), backoffMs } });
     } else {
       await appendJobEvent(client, job.id, { type: 'job.failed', attemptId: job.current_attempt_id,
         recoveryId, details: { reason: 'attempts_exhausted' } });

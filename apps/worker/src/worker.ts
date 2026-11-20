@@ -29,7 +29,7 @@ export async function processOneJob(
     }
   })();
   const payload = claim.payload;
-  let outcome!: { result: Record<string, number> } | { error: string; code: string };
+  let outcome!: { result: Record<string, number> } | { error: string; code: string; retryable?: boolean };
   try {
     if (claim.jobType === "demo.add") {
       if (typeof payload !== "object" || payload === null || !("a" in payload) || !("b" in payload) ||
@@ -38,6 +38,16 @@ export async function processOneJob(
         outcome = { error: "Expected two numbers with a finite sum", code: "INVALID_ADD" };
       } else {
         outcome = { result: { sum: payload.a + payload.b } };
+      }
+    } else if (claim.jobType === "demo.flaky") {
+      if (typeof payload !== "object" || payload === null || !("failAttempts" in payload) ||
+          typeof payload.failAttempts !== "number" || !Number.isInteger(payload.failAttempts) ||
+          payload.failAttempts < 0 || payload.failAttempts > 100) {
+        outcome = { error: "Expected failAttempts from 0 to 100", code: "INVALID_FLAKY" };
+      } else if (claim.attemptNo <= payload.failAttempts) {
+        outcome = { error: "Simulated temporary failure", code: "DEMO_TEMPORARY", retryable: true };
+      } else {
+        outcome = { result: { attemptNo: claim.attemptNo } };
       }
     } else if (typeof payload !== "object" || payload === null || !("durationMs" in payload) ||
                typeof payload.durationMs !== "number" || !Number.isInteger(payload.durationMs) ||
@@ -56,6 +66,6 @@ export async function processOneJob(
   }
   if (heartbeatError) throw heartbeatError;
   if (!await finishJob(pool, claim, outcome)) throw new Error(`Job ${claim.id} could not be finalized: its claim is no longer valid`);
-  console.log(JSON.stringify({ jobId: claim.id, workerId, outcome: "result" in outcome ? "succeeded" : "failed" }));
+  console.log(JSON.stringify({ jobId: claim.id, workerId, outcome: "result" in outcome ? "attempt_succeeded" : "attempt_failed" }));
   return true;
 }

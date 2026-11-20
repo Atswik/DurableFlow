@@ -11,6 +11,11 @@ const jobSchema = z.discriminatedUnion("jobType", [
     maxAttempts: z.number().int().min(1).max(100).optional(),
   }),
   z.strictObject({
+    jobType: z.literal("demo.flaky"),
+    payload: z.strictObject({ failAttempts: z.number().int().min(0).max(100) }),
+    maxAttempts: z.number().int().min(1).max(100).optional(),
+  }),
+  z.strictObject({
     jobType: z.literal("demo.sleep"),
     payload: z.strictObject({ durationMs: z.number().int().min(0).max(60_000) }),
     maxAttempts: z.number().int().min(1).max(100).optional(),

@@ -37,6 +37,8 @@ test("expired claim is retried once, old claimant is fenced, and the new attempt
   const attempt = await pool.query("SELECT status, error_code FROM job_attempts WHERE id = $1", [first.attemptId]);
   assert.deepEqual(attempt.rows[0], { status: 'expired', error_code: 'LEASE_EXPIRED' });
   assert.equal(await finishJob(pool, first, { result: { sum: 5 } }), false);
+  assert.equal(await claimJob(pool, "worker-b"), null); // The retry is not due yet.
+  await pool.query("UPDATE jobs SET run_at = clock_timestamp() - interval '1 second' WHERE id = $1", [job.id]);
   const second = await claimJob(pool, "worker-b");
   assert.ok(second);
   assert.equal(second.attemptNo, 2);
@@ -49,6 +51,7 @@ test("expired claim is retried once, old claimant is fenced, and the new attempt
   assert.deepEqual(events.events.map((e) => e.sequenceNo), ["1", "2", "3", "4", "5", "6", "7"]);
   assert.equal(events.events[2].actor.type, "recovery");
   assert.equal(events.events[3].details.nextAttemptNo, 2);
+  assert.equal(events.events[3].details.backoffMs, 1000);
 });
 
 test("expired final attempt fails instead of scheduling another attempt", async () => {
@@ -87,6 +90,7 @@ test("a failed recovery event rolls back the job, attempt, and event counter", a
     await pool.query("DROP FUNCTION reject_recovery_event()");
   }
   assert.equal(await recoverExpiredJob(pool, "recovery-a"), job.id);
+  await pool.query("UPDATE jobs SET run_at = clock_timestamp() - interval '1 second' WHERE id = $1", [job.id]);
   const retry = await claimJob(pool, "cleanup-worker");
   assert.ok(retry);
   assert.equal(await finishJob(pool, retry, { result: { sum: 3 } }), true);
