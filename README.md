@@ -1,6 +1,6 @@
 # DurableFlow
 
-DurableFlow is a learning project for a durable job and workflow execution system. The current slice sets up the TypeScript workspace and PostgreSQL migrations. The job engine is not implemented yet.
+DurableFlow is a learning project for a durable job and workflow execution system. The current slice provides a job API and a simple worker for `demo.add` and `demo.sleep`. PostgreSQL stores jobs, attempts, and ordered events.
 
 ## Prerequisites
 
@@ -23,7 +23,77 @@ PostgreSQL listens only on `127.0.0.1:5432`. The credentials in `.env.example` a
 
 SQL files in `packages/database/migrations` run in filename order. The runner records each applied file and its SHA-256 checksum in `schema_migrations`. Each file and its record commit in one transaction. If a file fails, its changes roll back. A PostgreSQL advisory lock prevents simultaneous runners from applying the same migration. Never edit an applied migration; add a new one instead. The runner detects edits and stops.
 
-The first migration runs `SELECT 1` to verify the migration path. The next chunk will define job and event tables.
+The first migration runs `SELECT 1` to verify the migration path. The second creates the job, attempt, and event tables.
+
+## Job creation and event ordering
+
+`packages/database/src/jobs.ts` creates a pending job and its `job.created` event in one transaction. An event gets its sequence number by updating the job's counter. PostgreSQL holds a row lock until the transaction ends, so concurrent event writers for the same job take turns. Rolling back restores the counter along with the event. Call the event helper only inside a transaction, and commit each job state change with its event.
+
+Run the real-PostgreSQL integration tests after starting the database:
+
+```sh
+npm run test:integration
+```
+
+The tests create and remove isolated schemas. They cover job creation, rollback, event ordering, lease renewal, stale claims, and worker-crash recovery. The crash test manually expires the lease to avoid a five-minute wait. The database user needs permission to create schemas.
+
+## Submit a job
+
+After starting PostgreSQL and applying migrations, start the API in a separate terminal:
+
+```sh
+npm run dev:api
+```
+
+The API listens only on `127.0.0.1:4000`. In another terminal, submit a job:
+
+```sh
+curl -i -X POST http://127.0.0.1:4000/api/v1/jobs \
+  -H 'Content-Type: application/json' \
+  -d '{"jobType":"demo.add","payload":{"a":2,"b":3}}'
+```
+
+A successful request returns HTTP 201 and a job ID with status `pending`. The other accepted type is `demo.sleep`, with a payload such as `{"durationMs":1000}` (0–60,000 milliseconds). Both accept an optional integer `maxAttempts` from 1 to 100. Unknown types and invalid payloads return HTTP 400. Requests are limited to 64 KiB. Idempotency keys are not supported yet and are rejected. The API has no authentication and is for local development only.
+
+A successful submission creates a real database record, including when using the example above. To process jobs, start one worker in a separate terminal:
+
+```sh
+npm run dev:worker
+```
+
+The worker polls for pending `demo.add` and `demo.sleep` jobs, creates an attempt, executes the handler, and records the result and events. It also processes existing pending jobs of these types. A non-finite sum or invalid stored payload fails without a retry.
+
+To observe a running job, submit `{"jobType":"demo.sleep","payload":{"durationMs":10000}}`. Fetch its job ID while it waits; the status should be `running`. After it finishes, the status is `succeeded` and the result contains `{"durationMs":10000}`. The worker processes one job at a time, so other jobs wait while it sleeps.
+
+The current worker is a learning slice. It gives each attempt a five-minute lease and renews that lease every 30 seconds while the handler runs. If the worker loses its claim or cannot renew it, the sleep handler is interrupted and the worker does not save its result. Other handlers must cooperate with cancellation; a lease cannot stop arbitrary external work.
+
+Between jobs, each worker checks for one expired lease and recovers it. Recovery marks the attempt expired and either schedules an immediate retry or fails the job when `maxAttempts` is exhausted. If all workers are stopped, recovery waits for one to start. A busy worker checks again only after its current handler ends. Jobs already running with expired leases can therefore be recovered when a worker starts. A retry can repeat external side effects; handlers must use appropriate idempotency protections. Database unavailability or a blocked event loop can prevent heartbeats and delay recovery.
+
+This is not a complete distributed execution guarantee: retries have no backoff yet, failure handling is limited, and broader multi-worker and crash scenarios need more testing. Heartbeats are not written as history events.
+
+To inspect a job, replace `JOB_ID` with the ID returned by the submission:
+
+```sh
+curl http://127.0.0.1:4000/api/v1/jobs/JOB_ID
+curl 'http://127.0.0.1:4000/api/v1/jobs/JOB_ID/events?after=0&limit=20'
+```
+
+The events endpoint returns `events`, `nextCursor`, and `hasMore`, ordered by per-job sequence number. Pass `nextCursor` as `after` to fetch the next page. Sequence numbers and cursors are decimal strings to preserve PostgreSQL BIGINT precision. The default page size is 100, and the maximum is 100. Invalid IDs or pagination values return HTTP 400; missing jobs return HTTP 404. These endpoints read the `local` namespace only; this is not multi-tenant security.
+
+
+Run the API integration tests with PostgreSQL running:
+
+```sh
+npm run test:api
+```
+
+Run the worker integration tests with PostgreSQL running:
+
+```sh
+npm run test:worker
+```
+
+Append-only database permissions are not implemented yet.
 
 ## Troubleshooting
 
