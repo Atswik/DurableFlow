@@ -1,11 +1,21 @@
 {
   "name": "durableflow",
   "private": true,
-  "workspaces": ["packages/*"],
-  "engines": { "node": ">=22" },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "db:migrate": "npm run migrate --workspace @durableflow/database",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:integration": "tsx --test packages/database/test/*.test.ts",
+    "dev:api": "npm run dev --workspace @durableflow/api",
+    "test:api": "tsx --test apps/api/test/*.test.ts",
+    "dev:worker": "npm run dev --workspace @durableflow/worker",
+    "test:worker": "tsx --test apps/worker/test/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

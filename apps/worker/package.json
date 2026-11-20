@@ -1,0 +1,7 @@
+{
+  "name": "@durableflow/worker",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "tsx watch src/main.ts" },
+  "dependencies": { "@durableflow/database": "*", "dotenv": "^17.0.0", "pg": "^8.16.0" }
+}
