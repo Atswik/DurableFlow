@@ -49,8 +49,6 @@ test("invalid or unsupported requests do not create jobs", async () => {
     const response = await app.inject({ method: "POST", url: "/api/v1/jobs", payload });
     assert.equal(response.statusCode, 400);
   }
-  const keyed = await app.inject({ method: "POST", url: "/api/v1/jobs", headers: { "idempotency-key": "abc" }, payload: { jobType: "demo.add", payload: { a: 1, b: 2 } } });
-  assert.equal(keyed.statusCode, 400);
   const afterCount = await pool.query("SELECT count(*)::int AS count FROM jobs");
   assert.equal(afterCount.rows[0].count, beforeCount.rows[0].count);
 });
@@ -94,4 +92,81 @@ test("GET validates IDs and cursors, and returns 404 for missing or different-te
   for (const query of ["after=abc", "after=-1", "after=9223372036854775808", "limit=0", "limit=101", "limit=1.5", "extra=1"]) {
     assert.equal((await app.inject({ method: "GET", url: `/api/v1/jobs/${id}/events?${query}` })).statusCode, 400, query);
   }
+});
+
+test("idempotency keys return the same job for equivalent submissions and conflict for changes", async () => {
+  const key = `same-${randomUUID()}`;
+  const submit = (payload: object, idempotencyKey = key) => app.inject({
+    method: "POST", url: "/api/v1/jobs", headers: { "idempotency-key": idempotencyKey }, payload,
+  });
+  const first = await submit({ jobType: "demo.add", payload: { a: 2, b: 3 } });
+  assert.equal(first.statusCode, 201);
+  const id = first.json().id;
+  // JSON object property order and omitted versus explicit default are equivalent.
+  const repeat = await submit({ maxAttempts: 3, payload: { b: 3, a: 2 }, jobType: "demo.add" });
+  assert.equal(repeat.statusCode, 200);
+  assert.deepEqual(repeat.json(), { id, status: "pending" });
+  for (const request of [
+    { jobType: "demo.add", payload: { a: 2, b: 4 } },
+    { jobType: "demo.add", payload: { a: 2, b: 3 }, maxAttempts: 4 },
+    { jobType: "demo.sleep", payload: { durationMs: 1 } },
+  ]) assert.equal((await submit(request)).statusCode, 409);
+  await pool.query("UPDATE jobs SET status = 'succeeded' WHERE id = $1", [id]);
+  const afterCompletion = await submit({ jobType: "demo.add", payload: { a: 2, b: 3 } });
+  assert.deepEqual(afterCompletion.json(), { id, status: "succeeded" });
+  assert.equal(afterCompletion.statusCode, 200);
+  const counts = await pool.query(`SELECT count(DISTINCT j.id)::int AS jobs, count(e.id)::int AS events
+    FROM jobs j LEFT JOIN job_events e ON e.job_id = j.id WHERE j.idempotency_key = $1`, [key]);
+  assert.deepEqual(counts.rows[0], { jobs: 1, events: 1 });
+  const newRun = await submit({ jobType: "demo.add", payload: { a: 2, b: 3 } }, `${key}-new`);
+  assert.equal(newRun.statusCode, 201);
+  assert.notEqual(newRun.json().id, id);
+});
+
+test("concurrent matching and conflicting requests produce one job per key", async () => {
+  const key = `race-${randomUUID()}`;
+  const post = (a: number) => app.inject({ method: "POST", url: "/api/v1/jobs", headers: { "idempotency-key": key }, payload: { jobType: "demo.add", payload: { a, b: 2 } } });
+  const same = await Promise.all(Array.from({ length: 12 }, () => post(1)));
+  assert.equal(same.filter((r) => r.statusCode === 201).length, 1);
+  assert.equal(same.filter((r) => r.statusCode === 200).length, 11);
+  assert.equal(new Set(same.map((r) => r.json().id)).size, 1);
+  const count = await pool.query(`SELECT count(DISTINCT j.id)::int AS jobs, count(e.id)::int AS events
+    FROM jobs j LEFT JOIN job_events e ON e.job_id = j.id WHERE j.idempotency_key = $1`, [key]);
+  assert.deepEqual(count.rows[0], { jobs: 1, events: 1 });
+
+  const conflictKey = `race-conflict-${randomUUID()}`;
+  const different = await Promise.all([1, 2].map((a) => app.inject({ method: "POST", url: "/api/v1/jobs", headers: { "idempotency-key": conflictKey }, payload: { jobType: "demo.add", payload: { a, b: 2 } } })));
+  assert.deepEqual(different.map((r) => r.statusCode).sort(), [201, 409]);
+});
+
+test("submissions without keys create separate jobs and invalid keys are rejected", async () => {
+  const payload = { jobType: "demo.add", payload: { a: 1, b: 2 } };
+  const first = await app.inject({ method: "POST", url: "/api/v1/jobs", payload });
+  const second = await app.inject({ method: "POST", url: "/api/v1/jobs", payload });
+  assert.equal(first.statusCode, 201);
+  assert.equal(second.statusCode, 201);
+  assert.notEqual(first.json().id, second.json().id);
+  for (const key of ["", "a b", "a,b", "x".repeat(201)]) {
+    const response = await app.inject({ method: "POST", url: "/api/v1/jobs", headers: { "idempotency-key": key }, payload });
+    assert.equal(response.statusCode, 400, `key: ${JSON.stringify(key)}`);
+  }
+});
+
+test("a failed creation does not reserve the idempotency key", async () => {
+  const key = `rollback-${randomUUID()}`;
+  const payload = { jobType: "demo.add", payload: { a: 1, b: 2 } };
+  await pool.query(`CREATE FUNCTION reject_idempotent_created() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN IF NEW.event_type = 'job.created' THEN RAISE EXCEPTION 'injected creation failure'; END IF; RETURN NEW; END $$`);
+  await pool.query("CREATE TRIGGER reject_idempotent_created BEFORE INSERT ON job_events FOR EACH ROW EXECUTE FUNCTION reject_idempotent_created()");
+  try {
+    const failed = await app.inject({ method: "POST", url: "/api/v1/jobs", headers: { "idempotency-key": key }, payload });
+    assert.equal(failed.statusCode, 500);
+    const rows = await pool.query("SELECT id FROM jobs WHERE idempotency_key = $1", [key]);
+    assert.equal(rows.rowCount, 0);
+  } finally {
+    await pool.query("DROP TRIGGER reject_idempotent_created ON job_events");
+    await pool.query("DROP FUNCTION reject_idempotent_created()");
+  }
+  const retry = await app.inject({ method: "POST", url: "/api/v1/jobs", headers: { "idempotency-key": key }, payload });
+  assert.equal(retry.statusCode, 201);
 });

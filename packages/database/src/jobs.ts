@@ -5,7 +5,12 @@ export type CreateJobInput = {
   jobType: string;
   payload: Record<string, unknown>;
   maxAttempts?: number;
+  idempotencyKey?: string;
 };
+
+export class IdempotencyConflictError extends Error {
+  constructor() { super("Idempotency key was already used for a different job request"); }
+}
 
 type JobEvent =
   | { type: "job.created"; details: { jobType: string; maxAttempts: number } }
@@ -41,23 +46,40 @@ export async function appendJobEvent(client: PoolClient, jobId: string, event: J
   return sequence;
 }
 
-export async function createJob(pool: Pool, input: CreateJobInput): Promise<{ id: string; status: "pending" }> {
+export async function createJob(pool: Pool, input: CreateJobInput): Promise<{ id: string; status: string; created: boolean }> {
   const id = randomUUID();
   const maxAttempts = input.maxAttempts ?? 3;
+  const payload = JSON.stringify(input.payload);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query(
-      `INSERT INTO jobs (id, job_type, payload, status, max_attempts)
-       VALUES ($1, $2, $3::jsonb, 'pending', $4)`,
-      [id, input.jobType, JSON.stringify(input.payload), maxAttempts],
+    // PostgreSQL's unique index resolves competing submissions, even across API processes.
+    const inserted = await client.query<{ id: string; status: string }>(
+      `INSERT INTO jobs (id, job_type, payload, status, max_attempts, idempotency_key)
+       VALUES ($1, $2, $3::jsonb, 'pending', $4, $5)
+       ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+       RETURNING id, status`,
+      [id, input.jobType, payload, maxAttempts, input.idempotencyKey ?? null],
     );
+    if (!inserted.rowCount) {
+      // A separate statement gets a fresh READ COMMITTED snapshot after a competing insert commits.
+      // job_type, payload, and max_attempts are the original submission fields and must remain immutable.
+      const existing = await client.query<{ id: string; status: string; matches: boolean }>(
+        `SELECT id, status, (job_type = $2 AND payload = $3::jsonb AND max_attempts = $4) AS matches
+         FROM jobs WHERE tenant_id = 'local' AND idempotency_key = $1`,
+        [input.idempotencyKey, input.jobType, payload, maxAttempts],
+      );
+      if (!existing.rows[0]) throw new Error("Idempotent job disappeared during submission");
+      if (!existing.rows[0].matches) throw new IdempotencyConflictError();
+      await client.query("COMMIT");
+      return { id: existing.rows[0].id, status: existing.rows[0].status, created: false };
+    }
     await appendJobEvent(client, id, {
       type: "job.created",
       details: { jobType: input.jobType, maxAttempts },
     });
     await client.query("COMMIT");
-    return { id, status: "pending" };
+    return { id, status: inserted.rows[0].status, created: true };
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

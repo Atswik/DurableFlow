@@ -1,7 +1,7 @@
 import Fastify from "fastify";
 import { z } from "zod";
 import type { Pool } from "pg";
-import { createJob, getJob, getJobEvents } from "@durableflow/database";
+import { createJob, getJob, getJobEvents, IdempotencyConflictError } from "@durableflow/database";
 
 // Only these trusted job types and payload shapes can enter the queue.
 const jobSchema = z.discriminatedUnion("jobType", [
@@ -26,16 +26,22 @@ export function buildApp(pool: Pool) {
   const app = Fastify({ logger: true, bodyLimit: 64 * 1024 });
 
   app.post("/api/v1/jobs", async (request, reply) => {
-    // Do not silently accept a key until its idempotency semantics are implemented.
-    if (request.headers["idempotency-key"] !== undefined) {
-      return reply.code(400).send({ error: "Idempotency keys are not supported yet" });
+    // Visible ASCII without commas prevents empty, ambiguous, or combined header values.
+    const key = request.headers["idempotency-key"];
+    if (key !== undefined && (typeof key !== "string" || !/^[\x21-\x2b\x2d-\x7e]{1,200}$/.test(key))) {
+      return reply.code(400).send({ error: "Invalid Idempotency-Key" });
     }
     const parsed = jobSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.code(400).send({ error: "Invalid job request", details: parsed.error.issues.map(({ path, message }) => ({ path, message })) });
     }
-    const job = await createJob(pool, parsed.data);
-    return reply.code(201).send(job);
+    try {
+      const job = await createJob(pool, { ...parsed.data, idempotencyKey: key });
+      return reply.code(job.created ? 201 : 200).send({ id: job.id, status: job.status });
+    } catch (error) {
+      if (error instanceof IdempotencyConflictError) return reply.code(409).send({ error: error.message });
+      throw error;
+    }
   });
 
   app.get("/api/v1/jobs/:id", async (request, reply) => {

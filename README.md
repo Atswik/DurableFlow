@@ -53,9 +53,24 @@ curl -i -X POST http://127.0.0.1:4000/api/v1/jobs \
   -d '{"jobType":"demo.add","payload":{"a":2,"b":3}}'
 ```
 
-A successful request returns HTTP 201 and a job ID with status `pending`. The other accepted type is `demo.sleep`, with a payload such as `{"durationMs":1000}` (0–60,000 milliseconds). Both accept an optional integer `maxAttempts` from 1 to 100. Unknown types and invalid payloads return HTTP 400. Requests are limited to 64 KiB. Idempotency keys are not supported yet and are rejected. The API has no authentication and is for local development only.
+A successful request returns HTTP 201 and a job ID with status `pending`. The other accepted type is `demo.sleep`, with a payload such as `{"durationMs":1000}` (0–60,000 milliseconds). Both accept an optional integer `maxAttempts` from 1 to 100. Unknown types and invalid payloads return HTTP 400. Requests are limited to 64 KiB. An optional `Idempotency-Key` header prevents duplicate submissions as described below. The API has no authentication and is for local development only.
 
-A successful submission creates a real database record, including when using the example above. To process jobs, start one worker in a separate terminal:
+## Submission idempotency
+
+Supply an `Idempotency-Key` header when retrying a submission should refer to the same job:
+
+```sh
+curl -i -X POST http://127.0.0.1:4000/api/v1/jobs \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: example-run-1' \
+  -d '{"jobType":"demo.add","payload":{"a":2,"b":3}}'
+```
+
+The first request returns HTTP 201. A matching request using the same key returns HTTP 200 with the same job ID and its current status. Reusing the key with a different job type, payload, or `maxAttempts` returns HTTP 409. Object key order does not affect comparison, and omitting `maxAttempts` is equivalent to setting it to the default of 3. The key is scoped to the local namespace, is case-sensitive, and must contain 1–200 visible ASCII characters without commas or spaces. Requests without a key create a new job each time. Use a fresh key for an intentional new run.
+
+The key remains associated with its job; there is no key expiry in this slice. The comparison relies on `job_type`, `payload`, and `max_attempts` remaining unchanged after submission. Future features that edit those fields must preserve the original request separately. Submission idempotency does not prevent a retried worker attempt from repeating external side effects.
+
+A new submission creates a real database record, including when using the examples above. To process jobs, start one worker in a separate terminal:
 
 ```sh
 npm run dev:worker
