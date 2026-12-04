@@ -23,7 +23,11 @@ PostgreSQL listens only on `127.0.0.1:5432`. The credentials in `.env.example` a
 
 SQL files in `packages/database/migrations` run in filename order. The runner records each applied file and its SHA-256 checksum in `schema_migrations`. Each file and its record commit in one transaction. If a file fails, its changes roll back. A PostgreSQL advisory lock prevents simultaneous runners from applying the same migration. Never edit an applied migration; add a new one instead. The runner detects edits and stops.
 
-The first migration runs `SELECT 1` to verify the migration path. The second creates the job, attempt, and event tables.
+The first migration runs `SELECT 1` to verify the migration path. The second creates the job, attempt, and event tables. The third creates the restricted application role and grants its permissions. The migration runner also configures that role's password from `APP_DATABASE_URL`.
+
+`DATABASE_URL` is the database owner connection for migrations and test setup. `APP_DATABASE_URL` is the separate `durableflow_app` connection used by the API and worker. Keep both credentials local and out of version control. Existing setups should add `APP_DATABASE_URL` from `.env.example` to their `.env`, then run `npm run db:migrate` before restarting the API and worker. The URLs must refer to the same host, port, and database.
+
+The application role can read and insert job events, but PostgreSQL denies it permission to update, delete, or truncate them. It can read, insert, and update jobs and attempts. The owner retains administrative control, so this protects history from the application role, not from a database administrator. The application startup checks that its connection cannot modify event history or create schema objects. This is a local-development setup, not a complete production security model.
 
 ## Job creation and event ordering
 
@@ -112,11 +116,13 @@ Run the worker integration tests with PostgreSQL running:
 npm run test:worker
 ```
 
-Append-only database permissions are not implemented yet.
+The permissions tests also verify event inserts and reads, denied updates and deletes, and a complete job using the restricted application role.
 
 ## Troubleshooting
 
 - If Docker cannot connect to its daemon, start Docker Desktop and wait for it to finish starting.
 - If port 5432 is in use, stop the other local PostgreSQL service or choose a different host port in `compose.yaml` and update `DATABASE_URL` to match.
+- If startup reports that `APP_DATABASE_URL` is missing, add it from `.env.example` to `.env`, run `npm run db:migrate`, and restart the API and worker. Existing processes must be restarted to use the new role.
+- If migration 003 reports that `durableflow_app` already exists, PostgreSQL roles are shared across databases in the same server. The migration deliberately refuses to change an existing role; inspect it before choosing how to proceed.
 - If the database is still starting, check `docker compose ps` and `docker compose logs db`, then retry the migration.
 - If authentication fails after changing `.env`, restore the original credentials or deliberately recreate the local database volume. Removing the volume deletes all local database data.

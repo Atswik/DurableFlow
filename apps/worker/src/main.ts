@@ -1,3 +1,4 @@
+import { assertRestrictedRole } from "@durableflow/database/security";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -7,8 +8,9 @@ import { processOneJob } from "./worker.js";
 import { recoverExpiredJob } from "@durableflow/database/worker";
 
 config({ path: fileURLToPath(new URL("../../../.env", import.meta.url)), quiet: true });
-if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required; copy .env.example to .env first.");
-const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+if (!process.env.APP_DATABASE_URL) throw new Error("APP_DATABASE_URL is required; update .env from .env.example and run npm run db:migrate.");
+const pool = new pg.Pool({ connectionString: process.env.APP_DATABASE_URL });
+await assertRestrictedRole(pool);
 const workerId = `worker-${randomUUID()}`;
 let stopping = false;
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => { stopping = true; });

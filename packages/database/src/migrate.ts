@@ -5,7 +5,16 @@ import { config } from "dotenv";
 import pg from "pg";
 
 config({ path: fileURLToPath(new URL("../../../.env", import.meta.url)), quiet: true });
-if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required; copy .env.example to .env first.");
+if (!process.env.DATABASE_URL || !process.env.APP_DATABASE_URL) {
+  throw new Error("DATABASE_URL and APP_DATABASE_URL are required; update .env from .env.example.");
+}
+const adminUrl = new URL(process.env.DATABASE_URL);
+const appUrl = new URL(process.env.APP_DATABASE_URL);
+if (decodeURIComponent(appUrl.username) !== "durableflow_app" || !appUrl.password ||
+    appUrl.hostname !== adminUrl.hostname || (appUrl.port || "5432") !== (adminUrl.port || "5432") ||
+    appUrl.pathname !== adminUrl.pathname) {
+  throw new Error("APP_DATABASE_URL must use durableflow_app with a password on the same database as DATABASE_URL.");
+}
 
 const migrationsDir = fileURLToPath(new URL("../migrations/", import.meta.url));
 const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
@@ -40,6 +49,14 @@ try {
       throw error;
     }
   }
+  // PostgreSQL utility statements do not accept a password as a bind parameter.
+  // format(%L) quotes it server-side; never log the resulting statement.
+  const statement = await client.query<{ sql: string }>(
+    "SELECT format('ALTER ROLE durableflow_app PASSWORD %L', $1::text) AS sql",
+    [decodeURIComponent(appUrl.password)],
+  );
+  await client.query(statement.rows[0].sql);
+  console.log("Application role configured");
 } finally {
   // Closing the session also releases the advisory lock, including on errors.
   await client.end();

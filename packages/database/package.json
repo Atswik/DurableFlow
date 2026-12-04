@@ -15,6 +15,7 @@
   },
   "exports": {
     ".": "./src/jobs.ts",
-    "./worker": "./src/worker.ts"
+    "./worker": "./src/worker.ts",
+    "./security": "./src/security.ts"
   }
 }

@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
 import pg from "pg";
+import { grantTestSchema } from "./role-fixture.js";
 import { createJob, getJobEvents } from "../src/jobs.js";
 import { claimJob, finishJob, recoverExpiredJob } from "../src/worker.js";
 
@@ -18,6 +19,7 @@ const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, options: 
 before(async () => {
   await admin.query(`CREATE SCHEMA "${schema}"`);
   await pool.query(await readFile(new URL("../migrations/002_create_job_tables.sql", import.meta.url), "utf8"));
+  await grantTestSchema(admin, schema);
 });
 after(async () => {
   await pool.end();
