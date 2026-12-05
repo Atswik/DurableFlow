@@ -118,6 +118,10 @@ npm run test:worker
 
 The permissions tests also verify event inserts and reads, denied updates and deletes, and a complete job using the restricted application role.
 
+## Continuous integration
+
+GitHub Actions runs the backend checks on pushes and pull requests. It creates a fresh PostgreSQL service, installs dependencies with `npm ci`, applies migrations, then runs the type check and all three test suites. The database credentials in the workflow are only for its temporary test service. Each test uses an isolated schema.
+
 ## Troubleshooting
 
 - If Docker cannot connect to its daemon, start Docker Desktop and wait for it to finish starting.
