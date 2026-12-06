@@ -130,3 +130,36 @@ export async function getJobEvents(pool: Pool, jobId: string, after: string, lim
   }));
   return { events, nextCursor: events.length ? events[events.length - 1].sequenceNo : after, hasMore };
 }
+
+export type JobListOptions = {
+  status?: string;
+  type?: string;
+  after?: { createdAt: string; id: string };
+  limit: number;
+};
+
+export async function listJobs(pool: Pool, options: JobListOptions) {
+  const result = await pool.query(`SELECT j.id, j.job_type AS "jobType", j.status,
+      j.created_at AS "createdAt", j.started_at AS "startedAt", j.finished_at AS "finishedAt",
+      j.attempts_started AS "attemptsStarted", j.max_attempts AS "maxAttempts",
+      a.worker_id AS "workerId",
+      CASE WHEN j.started_at IS NULL THEN NULL ELSE
+        GREATEST(0, floor(extract(epoch FROM (COALESCE(j.finished_at, clock_timestamp()) - j.started_at)) * 1000))::double precision
+      END AS "durationMs",
+      to_char(j.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorCreatedAt"
+    FROM jobs j LEFT JOIN job_attempts a ON a.job_id = j.id AND a.id = j.current_attempt_id
+    WHERE j.tenant_id = 'local'
+      AND ($1::text IS NULL OR j.status = $1)
+      AND ($2::text IS NULL OR j.job_type = $2)
+      AND ($3::timestamptz IS NULL OR (j.created_at, j.id) < ($3::timestamptz, $4::uuid))
+    ORDER BY j.created_at DESC, j.id DESC LIMIT $5`,
+    [options.status ?? null, options.type ?? null, options.after?.createdAt ?? null, options.after?.id ?? null, options.limit + 1]);
+  const hasMore = result.rows.length > options.limit;
+  const page = result.rows.slice(0, options.limit);
+  const last = page.at(-1);
+  return {
+    jobs: page.map(({ cursorCreatedAt: _cursor, ...job }) => job),
+    nextPosition: hasMore && last ? { createdAt: last.cursorCreatedAt as string, id: last.id as string } : null,
+    hasMore,
+  };
+}

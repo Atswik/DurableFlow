@@ -1,7 +1,7 @@
 import Fastify from "fastify";
 import { z } from "zod";
 import type { Pool } from "pg";
-import { createJob, getJob, getJobEvents, IdempotencyConflictError } from "@durableflow/database";
+import { createJob, getJob, getJobEvents, listJobs, IdempotencyConflictError } from "@durableflow/database";
 
 // Only these trusted job types and payload shapes can enter the queue.
 const jobSchema = z.discriminatedUnion("jobType", [
@@ -21,6 +21,17 @@ const jobSchema = z.discriminatedUnion("jobType", [
     maxAttempts: z.number().int().min(1).max(100).optional(),
   }),
 ]);
+
+const jobStatus = z.enum(["pending", "running", "retry_wait", "succeeded", "failed", "canceled"]);
+const jobType = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
+const timestamp = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/).refine((value) => {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) && date.getUTCFullYear() >= 1 && date.toISOString().slice(0, 19) === value.slice(0, 19);
+});
+const listCursorSchema = z.strictObject({
+  v: z.literal(1), createdAt: timestamp, id: z.uuid(),
+  status: jobStatus.nullable(), type: jobType.nullable(),
+});
 
 export function buildApp(pool: Pool) {
   const app = Fastify({ logger: true, bodyLimit: 64 * 1024 });
@@ -42,6 +53,36 @@ export function buildApp(pool: Pool) {
       if (error instanceof IdempotencyConflictError) return reply.code(409).send({ error: error.message });
       throw error;
     }
+  });
+
+  app.get("/api/v1/jobs", async (request, reply) => {
+    const query = z.strictObject({
+      status: jobStatus.optional(), type: jobType.optional(),
+      limit: z.string().regex(/^[1-9][0-9]{0,2}$/).transform(Number)
+        .refine((value) => value <= 100).default(20),
+      after: z.string().min(1).max(512).regex(/^[A-Za-z0-9_-]+$/).optional(),
+    }).safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "Invalid job list query" });
+
+    let after: { createdAt: string; id: string } | undefined;
+    if (query.data.after) {
+      try {
+        const bytes = Buffer.from(query.data.after, "base64url");
+        if (bytes.toString("base64url") !== query.data.after) throw new Error("Invalid encoding");
+        const cursor = listCursorSchema.parse(JSON.parse(bytes.toString("utf8")));
+        if (cursor.status !== (query.data.status ?? null) || cursor.type !== (query.data.type ?? null)) {
+          throw new Error("Cursor filters do not match");
+        }
+        after = { createdAt: cursor.createdAt, id: cursor.id };
+      } catch {
+        return reply.code(400).send({ error: "Invalid job list cursor" });
+      }
+    }
+    const page = await listJobs(pool, { ...query.data, after });
+    const nextCursor = page.nextPosition
+      ? Buffer.from(JSON.stringify({ v: 1, ...page.nextPosition, status: query.data.status ?? null, type: query.data.type ?? null })).toString("base64url")
+      : null;
+    return { jobs: page.jobs, nextCursor, hasMore: page.hasMore };
   });
 
   app.get("/api/v1/jobs/:id", async (request, reply) => {

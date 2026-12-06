@@ -94,6 +94,16 @@ Between jobs, each worker checks for one expired lease and recovers it. Recovery
 
 This is not a complete distributed execution guarantee: retry delays have no jitter yet, failure handling is limited, and broader multi-worker and crash scenarios need more testing. The concurrency test is a correctness check, not a throughput benchmark. Heartbeats are not written as history events.
 
+## List jobs
+
+```sh
+curl 'http://127.0.0.1:4000/api/v1/jobs?status=pending&type=demo.add&limit=20'
+```
+
+The list returns `{ "jobs": [...], "nextCursor": "...", "hasMore": true }` in descending creation order, with ID as a tie-breaker. It contains summary fields, including attempts, the latest attempt's worker, and duration; it does not contain payloads or lease tokens. `status` and `type` are optional; `limit` defaults to 20 and accepts 1–100. Supply the returned cursor as `after` with the same filters to read the next page. The final page has `nextCursor: null`. Invalid inputs or a cursor used with different filters return HTTP 400.
+
+The cursor keeps the full PostgreSQL timestamp precision. Pages are not a frozen snapshot: newly created jobs that sort before the cursor appear on a fresh first page, and jobs can enter or leave a status-filtered list as their status changes.
+
 To inspect a job, replace `JOB_ID` with the ID returned by the submission:
 
 ```sh
