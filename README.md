@@ -124,7 +124,19 @@ curl -N 'http://127.0.0.1:4000/api/v1/jobs/JOB_ID/events/stream?after=0'
 
 The response uses Server-Sent Events (SSE). Each event has an `id` equal to the job's sequence number and a `data` field containing its JSON representation. `after` is an exclusive per-job sequence cursor and defaults to 0. On reconnect, `Last-Event-ID` takes precedence over `after`, allowing a browser's EventSource to resume from its last delivered event. Clients should apply events idempotently by sequence number; receiving an event on a connection is not the same as persisting it in the UI.
 
-The API first queries durable history in pages of up to 100 events, then checks PostgreSQL once per second for newer events. Comments keep idle connections active; polling can introduce a small delay. If the connection breaks, the client must reconnect. The stream ends on database errors, server shutdown, or sustained backpressure; a reconnect can query durable history again. Each open stream polls independently, so this simple implementation has not been tested at high connection counts. The API is local-only and has no authentication; a browser dashboard on a different origin will also need a deliberate CORS or same-origin proxy setup.
+The API first queries durable history in pages of up to 100 events, then checks PostgreSQL once per second for newer events. Comments keep idle connections active; polling can introduce a small delay. If the connection breaks, the client must reconnect. The stream ends on database errors, server shutdown, or sustained backpressure; a reconnect can query durable history again. Each open stream polls independently, so this simple implementation has not been tested at high connection counts. The API is local-only and has no authentication.
+
+## Dashboard
+
+Start PostgreSQL, apply migrations, and start the API as described above. In another terminal, run:
+
+```sh
+npm run dev:dashboard
+```
+
+Open http://127.0.0.1:3000/jobs. The job list supports filters, pagination, and manual refresh. Select a job to see its details and live event timeline. Start the worker in another terminal to process pending jobs; it also processes existing pending jobs.
+
+The dashboard loads saved events first, then opens an SSE connection. If the connection breaks, it reads saved events after the last sequence number it applied before reconnecting. The dashboard sends API requests through Next.js to the local Fastify server on port 4000. Set `DURABLEFLOW_API_ORIGIN` when starting the dashboard if the API uses a different origin. This is a local development interface, without authentication.
 
 Run the API integration tests with PostgreSQL running:
 
