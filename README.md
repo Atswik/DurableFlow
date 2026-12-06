@@ -114,6 +114,18 @@ curl 'http://127.0.0.1:4000/api/v1/jobs/JOB_ID/events?after=0&limit=20'
 The events endpoint returns `events`, `nextCursor`, and `hasMore`, ordered by per-job sequence number. Pass `nextCursor` as `after` to fetch the next page. Sequence numbers and cursors are decimal strings to preserve PostgreSQL BIGINT precision. The default page size is 100, and the maximum is 100. Invalid IDs or pagination values return HTTP 400; missing jobs return HTTP 404. These endpoints read the `local` namespace only; this is not multi-tenant security.
 
 
+## Stream a job's events
+
+Start the API, then open a stream for an existing job in another terminal:
+
+```sh
+curl -N 'http://127.0.0.1:4000/api/v1/jobs/JOB_ID/events/stream?after=0'
+```
+
+The response uses Server-Sent Events (SSE). Each event has an `id` equal to the job's sequence number and a `data` field containing its JSON representation. `after` is an exclusive per-job sequence cursor and defaults to 0. On reconnect, `Last-Event-ID` takes precedence over `after`, allowing a browser's EventSource to resume from its last delivered event. Clients should apply events idempotently by sequence number; receiving an event on a connection is not the same as persisting it in the UI.
+
+The API first queries durable history in pages of up to 100 events, then checks PostgreSQL once per second for newer events. Comments keep idle connections active; polling can introduce a small delay. If the connection breaks, the client must reconnect. The stream ends on database errors, server shutdown, or sustained backpressure; a reconnect can query durable history again. Each open stream polls independently, so this simple implementation has not been tested at high connection counts. The API is local-only and has no authentication; a browser dashboard on a different origin will also need a deliberate CORS or same-origin proxy setup.
+
 Run the API integration tests with PostgreSQL running:
 
 ```sh

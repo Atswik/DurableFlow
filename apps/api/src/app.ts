@@ -1,6 +1,7 @@
 import Fastify from "fastify";
 import { z } from "zod";
 import type { Pool } from "pg";
+import { streamJobEvents } from "./event-stream.js";
 import { createJob, getJob, getJobEvents, listJobs, IdempotencyConflictError } from "@durableflow/database";
 
 // Only these trusted job types and payload shapes can enter the queue.
@@ -22,6 +23,11 @@ const jobSchema = z.discriminatedUnion("jobType", [
   }),
 ]);
 
+// Sequence cursors are strings so PostgreSQL BIGINT values retain full precision.
+const eventCursor = z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(
+  (value) => /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n,
+);
+
 const jobStatus = z.enum(["pending", "running", "retry_wait", "succeeded", "failed", "canceled"]);
 const jobType = z.string().regex(/^[A-Za-z0-9._-]{1,128}$/);
 const timestamp = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/).refine((value) => {
@@ -35,6 +41,9 @@ const listCursorSchema = z.strictObject({
 
 export function buildApp(pool: Pool) {
   const app = Fastify({ logger: true, bodyLimit: 64 * 1024 });
+  const shutdown = new AbortController();
+  // Long-lived streams must end before the server can close.
+  app.addHook("preClose", async () => { shutdown.abort(); });
 
   app.post("/api/v1/jobs", async (request, reply) => {
     // Visible ASCII without commas prevents empty, ambiguous, or combined header values.
@@ -100,9 +109,7 @@ export function buildApp(pool: Pool) {
 
     // PostgreSQL BIGINT values travel as strings to avoid JavaScript precision loss.
     const query = z.object({
-      after: z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(
-        (value) => /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n,
-      ).default("0"),
+      after: eventCursor.default("0"),
       limit: z.string().regex(/^[1-9][0-9]{0,2}$/).transform(Number)
         .refine((value) => value <= 100).default(100),
     }).strict().safeParse(request.query);
@@ -111,6 +118,21 @@ export function buildApp(pool: Pool) {
     const page = await getJobEvents(pool, params.data.id, query.data.after, query.data.limit);
     if (!page) return reply.code(404).send({ error: "Job not found" });
     return page;
+  });
+
+  app.get("/api/v1/jobs/:id/events/stream", async (request, reply) => {
+    const params = z.object({ id: z.uuid() }).safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: "Invalid job ID" });
+    const query = z.strictObject({ after: eventCursor.optional() }).safeParse(request.query);
+    const lastEventId = request.headers["last-event-id"];
+    const header = lastEventId === undefined ? undefined : eventCursor.safeParse(lastEventId);
+    if (!query.success || (header && !header.success)) return reply.code(400).send({ error: "Invalid event cursor" });
+    // On reconnect the browser's last delivered ID overrides the original query parameter.
+    const cursor = header?.success ? header.data : query.data.after ?? "0";
+    const page = await getJobEvents(pool, params.data.id, cursor, 100);
+    if (!page) return reply.code(404).send({ error: "Job not found" });
+    if (shutdown.signal.aborted) return reply.code(503).send({ error: "Server shutting down" });
+    await streamJobEvents(reply, pool, params.data.id, cursor, page, shutdown.signal);
   });
 
   return app;
