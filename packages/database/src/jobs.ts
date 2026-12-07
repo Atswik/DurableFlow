@@ -14,6 +14,7 @@ export class IdempotencyConflictError extends Error {
 
 type JobEvent =
   | { type: "job.created"; details: { jobType: string; maxAttempts: number } }
+  | { type: "job.manual_retry_requested"; details: { previousAttemptNo: number; nextAttemptNo: number } }
   | { type: "attempt.started"; attemptId: string; workerId: string; details: { attemptNo: number } }
   | { type: "attempt.succeeded"; attemptId: string; workerId: string; details: { attemptNo: number } }
   | { type: "job.succeeded"; attemptId: string; workerId: string; details: { attemptNo: number } }
@@ -38,12 +39,34 @@ export async function appendJobEvent(client: PoolClient, jobId: string, event: J
   await client.query(
     `INSERT INTO job_events (job_id, sequence_no, event_type, actor_type, actor_id, attempt_id, message, details)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)`,
-    [jobId, sequence, event.type, event.type === "job.created" ? "api" : "recoveryId" in event ? "recovery" : "worker",
-      event.type === "job.created" ? null : "recoveryId" in event ? event.recoveryId : event.workerId,
+    [jobId, sequence, event.type, event.type === "job.created" ? "api" : event.type === "job.manual_retry_requested" ? "user" : "recoveryId" in event ? "recovery" : "worker",
+      event.type === "job.created" || event.type === "job.manual_retry_requested" ? null : "recoveryId" in event ? event.recoveryId : event.workerId,
       "attemptId" in event ? event.attemptId : null,
       event.type === "job.created" ? "Job created" : event.type.replace(".", " "), JSON.stringify(event.details)],
   );
   return sequence;
+}
+
+/** Retry exactly the failed attempt the user saw, once, without changing submission fields. */
+export async function requestManualRetry(pool: Pool, jobId: string, expectedAttempt: number): Promise<"accepted" | "missing" | "conflict"> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const selected = await client.query<{ status: string; attempts_started: number }>(
+      "SELECT status, attempts_started FROM jobs WHERE id = $1 AND tenant_id = 'local' FOR UPDATE", [jobId]);
+    const job = selected.rows[0];
+    if (!job) { await client.query("ROLLBACK"); return "missing"; }
+    if (job.status !== "failed" || job.attempts_started !== expectedAttempt || expectedAttempt >= 2147483647) {
+      await client.query("ROLLBACK"); return "conflict";
+    }
+    await client.query(`UPDATE jobs SET status = 'pending', manual_attempt_limit = $2,
+      run_at = clock_timestamp(), finished_at = NULL, result = NULL, updated_at = now()
+      WHERE id = $1`, [jobId, expectedAttempt + 1]);
+    await appendJobEvent(client, jobId, { type: "job.manual_retry_requested", details: { previousAttemptNo: expectedAttempt, nextAttemptNo: expectedAttempt + 1 } });
+    await client.query("COMMIT");
+    return "accepted";
+  } catch (error) { await client.query("ROLLBACK"); throw error; }
+  finally { client.release(); }
 }
 
 export async function createJob(pool: Pool, input: CreateJobInput): Promise<{ id: string; status: string; created: boolean }> {
@@ -92,7 +115,7 @@ export async function createJob(pool: Pool, input: CreateJobInput): Promise<{ id
 export async function getJob(pool: Pool, jobId: string) {
   const result = await pool.query(
     `SELECT j.id, j.job_type AS "jobType", j.payload, j.result, j.status,
-            j.max_attempts AS "maxAttempts", j.attempts_started AS "attemptsStarted", j.run_at AS "runAt",
+            j.max_attempts AS "maxAttempts", COALESCE(j.manual_attempt_limit, j.max_attempts) AS "attemptLimit", j.attempts_started AS "attemptsStarted", j.run_at AS "runAt",
             j.created_at AS "createdAt", j.updated_at AS "updatedAt",
             j.started_at AS "startedAt", j.finished_at AS "finishedAt",
             CASE WHEN a.id IS NULL THEN NULL ELSE jsonb_build_object(
@@ -157,7 +180,7 @@ export type JobListOptions = {
 export async function listJobs(pool: Pool, options: JobListOptions) {
   const result = await pool.query(`SELECT j.id, j.job_type AS "jobType", j.status,
       j.created_at AS "createdAt", j.started_at AS "startedAt", j.finished_at AS "finishedAt",
-      j.attempts_started AS "attemptsStarted", j.max_attempts AS "maxAttempts",
+      j.attempts_started AS "attemptsStarted", j.max_attempts AS "maxAttempts", COALESCE(j.manual_attempt_limit, j.max_attempts) AS "attemptLimit",
       a.worker_id AS "workerId",
       CASE WHEN j.started_at IS NULL THEN NULL ELSE
         GREATEST(0, floor(extract(epoch FROM (COALESCE(j.finished_at, clock_timestamp()) - j.started_at)) * 1000))::double precision

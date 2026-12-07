@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import { z } from "zod";
 import type { Pool } from "pg";
 import { streamJobEvents } from "./event-stream.js";
-import { createJob, getJob, getJobAttempts, getJobEvents, listJobs, IdempotencyConflictError } from "@durableflow/database";
+import { createJob, getJob, getJobAttempts, getJobEvents, listJobs, requestManualRetry, IdempotencyConflictError } from "@durableflow/database";
 
 // Only these trusted job types and payload shapes can enter the queue.
 const jobSchema = z.discriminatedUnion("jobType", [
@@ -92,6 +92,17 @@ export function buildApp(pool: Pool) {
       ? Buffer.from(JSON.stringify({ v: 1, ...page.nextPosition, status: query.data.status ?? null, type: query.data.type ?? null })).toString("base64url")
       : null;
     return { jobs: page.jobs, nextCursor, hasMore: page.hasMore };
+  });
+
+  app.post("/api/v1/jobs/:id/retry", async (request, reply) => {
+    const params = z.object({ id: z.uuid() }).safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: "Invalid job ID" });
+    const input = z.strictObject({ expectedAttempt: z.number().int().min(1).max(2147483647) }).safeParse(request.body);
+    if (!input.success) return reply.code(400).send({ error: "Invalid retry request" });
+    const outcome = await requestManualRetry(pool, params.data.id, input.data.expectedAttempt);
+    if (outcome === "missing") return reply.code(404).send({ error: "Job not found" });
+    if (outcome === "conflict") return reply.code(409).send({ error: "Job is not failed or has changed; refresh before retrying" });
+    return reply.code(202).send({ id: params.data.id, status: "pending" });
   });
 
   app.get("/api/v1/jobs/:id", async (request, reply) => {

@@ -20,6 +20,7 @@ const app = buildApp(appPool);
 before(async () => {
   await admin.query(`CREATE SCHEMA "${schema}"`);
   await owner.query(await readFile(new URL("../migrations/002_create_job_tables.sql", import.meta.url), "utf8"));
+  await owner.query(await readFile(new URL("../migrations/004_manual_retry.sql", import.meta.url), "utf8"));
   await grantTestSchema(admin, schema);
 });
 after(async () => {
@@ -62,6 +63,7 @@ test("the migration itself creates a role with append-only event privileges", as
     await client.query(`CREATE SCHEMA "${temporarySchema}"`);
     await client.query(`SET LOCAL search_path TO "${temporarySchema}"`);
     await client.query(await readFile(new URL("../migrations/002_create_job_tables.sql", import.meta.url), "utf8"));
+    await client.query(await readFile(new URL("../migrations/004_manual_retry.sql", import.meta.url), "utf8"));
     const migration = await readFile(new URL("../migrations/003_restrict_application_role.sql", import.meta.url), "utf8");
     await client.query(migration.replaceAll("durableflow_app", role));
     await client.query(`SET LOCAL ROLE "${role}"`);

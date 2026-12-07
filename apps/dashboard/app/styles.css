@@ -111,3 +111,6 @@ td,.job-link strong,.status,.panel-footer,.state-box,.state-box strong,.state-bo
 .attempt-card .attempt-error { color:#a8414c; }
 [data-theme="dark"] .attempt-warning { color:#f1cf91; }
 [data-theme="dark"] .attempt-card .attempt-error { color:#ffb4b9; }
+
+.detail-actions { display:flex; align-items:flex-start; gap:10px; }
+@media(max-width:650px) { .detail-actions { flex-wrap:wrap; justify-content:flex-end; } }

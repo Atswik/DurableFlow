@@ -22,6 +22,7 @@ let baseUrl: string;
 before(async () => {
   await admin.query(`CREATE SCHEMA "${schema}"`);
   await owner.query(await readFile(new URL("../../../packages/database/migrations/002_create_job_tables.sql", import.meta.url), "utf8"));
+  await owner.query(await readFile(new URL("../../../packages/database/migrations/004_manual_retry.sql", import.meta.url), "utf8"));
   await grantTestSchema(admin, schema);
   baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
 });

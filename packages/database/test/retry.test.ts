@@ -20,6 +20,7 @@ const app = buildApp(pool);
 before(async () => {
   await admin.query(`CREATE SCHEMA "${schema}"`);
   await pool.query(await readFile(new URL("../migrations/002_create_job_tables.sql", import.meta.url), "utf8"));
+  await pool.query(await readFile(new URL("../migrations/004_manual_retry.sql", import.meta.url), "utf8"));
 });
 after(async () => {
   await app.close();

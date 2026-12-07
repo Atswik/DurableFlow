@@ -12,7 +12,7 @@ export async function claimJob(pool: Pool, workerId: string, leaseMs = 300_000):
     // Lock only while assigning the attempt; never hold a transaction while executing a handler.
     const selected = await client.query<{ id: string; job_type: "demo.add" | "demo.sleep" | "demo.flaky"; payload: unknown; attempts_started: number }>(
       `SELECT id, job_type, payload, attempts_started FROM jobs
-       WHERE tenant_id = 'local' AND job_type IN ('demo.add', 'demo.sleep', 'demo.flaky') AND status IN ('pending', 'retry_wait') AND attempts_started < max_attempts AND run_at <= now()
+       WHERE tenant_id = 'local' AND job_type IN ('demo.add', 'demo.sleep', 'demo.flaky') AND status IN ('pending', 'retry_wait') AND attempts_started < COALESCE(manual_attempt_limit, max_attempts) AND run_at <= now()
        ORDER BY priority DESC, run_at, created_at, id FOR UPDATE SKIP LOCKED LIMIT 1`,
     );
     const job = selected.rows[0];
@@ -74,7 +74,7 @@ export async function finishJob(pool: Pool, claim: Claim, outcome: { result: Rec
     const retryable = !success && outcome.retryable === true;
     // Read the persisted attempt count and limit while holding the job lock.
     const current = await client.query<{ attempts_started: number; max_attempts: number }>(
-      "SELECT attempts_started, max_attempts FROM jobs WHERE id = $1", [claim.id]);
+      "SELECT attempts_started, COALESCE(manual_attempt_limit, max_attempts) AS max_attempts FROM jobs WHERE id = $1", [claim.id]);
     const retry = retryable && current.rows.length > 0 && current.rows[0].attempts_started < current.rows[0].max_attempts;
     const backoffMs = retry ? retryDelayMs(current.rows[0].attempts_started) : 0;
     const updated = await client.query<{ run_at: Date }>(`UPDATE jobs SET status = $4, result = $5::jsonb,
@@ -120,7 +120,7 @@ export async function recoverExpiredJob(pool: Pool, recoveryId: string): Promise
     const selected = await client.query<{
       id: string; current_attempt_id: string; worker_id: string; lease_token: string;
       attempts_started: number; max_attempts: number;
-    }>(`SELECT id, current_attempt_id, worker_id, lease_token, attempts_started, max_attempts
+    }>(`SELECT id, current_attempt_id, worker_id, lease_token, attempts_started, COALESCE(manual_attempt_limit, max_attempts) AS max_attempts
         FROM jobs WHERE tenant_id = 'local' AND status = 'running'
           AND lease_expires_at <= clock_timestamp()
         ORDER BY lease_expires_at, id FOR UPDATE SKIP LOCKED LIMIT 1`);

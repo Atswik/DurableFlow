@@ -86,6 +86,12 @@ To observe a temporary failure and retry, submit `{"jobType":"demo.flaky","paylo
 
 A retryable failure or expired lease sets `run_at` in the future: 1 second after attempt 1, 2 seconds after attempt 2, 4 seconds after attempt 3, doubling up to 30 seconds. Workers only claim the retry once it is due, and polling can add a small delay. The current fixed schedule has no random jitter, so simultaneous failures may retry together. A non-retryable failure ends the job immediately.
 
+### Manually retry a failed job
+
+The job detail page can request one additional attempt for a failed job. A confirmation warns that an earlier attempt may have performed external actions, which can be repeated. Each manual retry adds exactly one attempt, even if the job failed before using its original automatic retry budget. If that attempt fails or its lease expires, the job fails again; another manual retry requires another explicit request. The job ID and previous attempts and events remain unchanged.
+
+The API accepts `POST /api/v1/jobs/JOB_ID/retry` with JSON `{ "expectedAttempt": 1 }`, using the last attempt number the user observed. The request returns 202 when accepted, 404 for a missing job, or 409 if the job is no longer failed or its attempt number has changed. Concurrent or delayed requests for the same failed attempt cannot schedule a second retry. A `job.manual_retry_requested` event and the transition back to pending commit together. The original `maxAttempts` stays unchanged for submission idempotency; `attemptLimit` reports the current effective limit, including an authorized manual attempt.
+
 To observe a running job, submit `{"jobType":"demo.sleep","payload":{"durationMs":10000}}`. Fetch its job ID while it waits; the status should be `running`. After it finishes, the status is `succeeded` and the result contains `{"durationMs":10000}`. The worker processes one job at a time, so other jobs wait while it sleeps.
 
 The current worker is a learning slice. It gives each attempt a five-minute lease and renews that lease every 30 seconds while the handler runs. If the worker loses its claim or cannot renew it, the sleep handler is interrupted and the worker does not save its result. Other handlers must cooperate with cancellation; a lease cannot stop arbitrary external work.

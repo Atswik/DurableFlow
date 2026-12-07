@@ -1,11 +1,11 @@
 export type JobSummary = {
   id: string; jobType: string; status: string; createdAt: string; startedAt: string | null;
-  finishedAt: string | null; attemptsStarted: number; maxAttempts: number;
+  finishedAt: string | null; attemptsStarted: number; maxAttempts: number; attemptLimit: number;
   workerId: string | null; durationMs: number | null;
 };
 export type JobDetail = {
   id: string; jobType: string; status: string; payload: unknown; result: unknown;
-  attemptsStarted: number; maxAttempts: number; createdAt: string; startedAt: string | null;
+  attemptsStarted: number; maxAttempts: number; attemptLimit: number; createdAt: string; startedAt: string | null;
   finishedAt: string | null; runAt: string;
   currentAttempt: { id: string; attemptNo: number; status: string; workerId: string; startedAt: string; endedAt: string | null } | null;
 };

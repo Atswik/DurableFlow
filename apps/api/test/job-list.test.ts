@@ -20,6 +20,7 @@ const ids = Array.from({ length: 7 }, (_, i) => `10000000-0000-4000-8000-${Strin
 before(async () => {
   await admin.query(`CREATE SCHEMA "${schema}"`);
   await owner.query(await readFile(new URL("../../../packages/database/migrations/002_create_job_tables.sql", import.meta.url), "utf8"));
+  await owner.query(await readFile(new URL("../../../packages/database/migrations/004_manual_retry.sql", import.meta.url), "utf8"));
   await grantTestSchema(admin, schema);
   // Microsecond differences are intentionally smaller than JavaScript Date precision.
   const rows = [
