@@ -143,6 +143,8 @@ Use **Create job** to submit a demo task. If a request fails before the dashboar
 
 The dashboard loads saved events first, then opens an SSE connection. If the connection breaks, it reads saved events after the last sequence number it applied before reconnecting. The dashboard sends API requests through Next.js to the local Fastify server on port 4000. Set `DURABLEFLOW_API_ORIGIN` when starting the dashboard if the API uses a different origin. This is a local development interface, without authentication.
 
+Run the dashboard recovery test with `node --import tsx --test apps/dashboard/test/*.test.ts`. It uses simulated API responses and stream events to check the dashboard client's reconnection and attempt refresh logic; it does not launch a browser.
+
 Run the API integration tests with PostgreSQL running:
 
 ```sh
@@ -159,7 +161,7 @@ The permissions tests also verify event inserts and reads, denied updates and de
 
 ## Continuous integration
 
-GitHub Actions runs the backend checks on pushes and pull requests. It creates a fresh PostgreSQL service, installs dependencies with `npm ci`, applies migrations, then runs the type check and all three test suites. The database credentials in the workflow are only for its temporary test service. Each test uses an isolated schema.
+GitHub Actions runs checks on pushes and pull requests. It creates a fresh PostgreSQL service, installs dependencies with `npm ci`, applies migrations, then runs the type check, the dashboard recovery test, and all three backend test suites. The database credentials in the workflow are only for its temporary test service. The database tests use isolated schemas.
 
 ## Troubleshooting
 

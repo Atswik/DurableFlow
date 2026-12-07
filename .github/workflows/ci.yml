@@ -42,6 +42,8 @@ jobs:
         run: npm run db:migrate
       - name: Check TypeScript
         run: npm run typecheck
+      - name: Test dashboard recovery
+        run: node --import tsx --test apps/dashboard/test/*.test.ts
       - name: Test database and recovery
         run: npm run test:integration
       - name: Test worker
