@@ -106,6 +106,22 @@ export async function getJob(pool: Pool, jobId: string) {
   return result.rows[0] ?? null;
 }
 
+export async function getJobAttempts(pool: Pool, jobId: string, after: number, limit: number) {
+  // One snapshot distinguishes a missing job from an existing job with no attempts.
+  const result = await pool.query(`SELECT a.id, a.job_id AS "jobId", a.attempt_no AS "attemptNo",
+      a.worker_id AS "workerId", a.status, a.started_at AS "startedAt", a.ended_at AS "endedAt",
+      a.duration_ms::text AS "durationMs", a.error_code AS "errorCode", a.error_message AS "errorMessage"
+    FROM jobs j LEFT JOIN LATERAL (
+      SELECT id, job_id, attempt_no, worker_id, status, started_at, ended_at, duration_ms, error_code, error_message
+      FROM job_attempts WHERE job_id = j.id AND attempt_no > $2
+      ORDER BY attempt_no LIMIT $3
+    ) a ON true WHERE j.id = $1 AND j.tenant_id = 'local' ORDER BY a.attempt_no`, [jobId, after, limit + 1]);
+  if (result.rowCount === 0) return null;
+  const rows = result.rows.filter((row) => row.id !== null);
+  const attempts = rows.slice(0, limit);
+  return { attempts, nextCursor: attempts.length ? attempts[attempts.length - 1].attemptNo : after, hasMore: rows.length > limit };
+}
+
 export async function getJobEvents(pool: Pool, jobId: string, after: string, limit: number) {
   // A single query distinguishes a missing job from an empty page in one snapshot.
   const result = await pool.query(

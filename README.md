@@ -108,8 +108,11 @@ To inspect a job, replace `JOB_ID` with the ID returned by the submission:
 
 ```sh
 curl http://127.0.0.1:4000/api/v1/jobs/JOB_ID
+curl 'http://127.0.0.1:4000/api/v1/jobs/JOB_ID/attempts?after=0&limit=20'
 curl 'http://127.0.0.1:4000/api/v1/jobs/JOB_ID/events?after=0&limit=20'
 ```
+
+The attempts endpoint returns each attempt's worker, status, timestamps, duration, and error, ordered by attempt number. It returns `attempts`, `nextCursor`, and `hasMore`. Pass `nextCursor` as `after` to fetch the next page. `limit` defaults to 100 and accepts 1–100; duration in milliseconds is a decimal string or `null` for a running attempt. Lease tokens are not exposed.
 
 The events endpoint returns `events`, `nextCursor`, and `hasMore`, ordered by per-job sequence number. Pass `nextCursor` as `after` to fetch the next page. Sequence numbers and cursors are decimal strings to preserve PostgreSQL BIGINT precision. The default page size is 100, and the maximum is 100. Invalid IDs or pagination values return HTTP 400; missing jobs return HTTP 404. These endpoints read the `local` namespace only; this is not multi-tenant security.
 
@@ -134,7 +137,7 @@ Start PostgreSQL, apply migrations, and start the API as described above. In ano
 npm run dev:dashboard
 ```
 
-Open http://127.0.0.1:3000/jobs. The job list supports filters, pagination, and manual refresh. Select a job to see its details and live event timeline. Start the worker in another terminal to process pending jobs; it also processes existing pending jobs.
+Open http://127.0.0.1:3000/jobs. The job list supports filters, pagination, and manual refresh. Select a job to see its details, attempt summaries, and live event timeline. Start the worker in another terminal to process pending jobs; it also processes existing pending jobs.
 
 Use **Create job** to submit a demo task. If a request fails before the dashboard can confirm its result, retry with the same inputs on the same form: it reuses the submission's idempotency key. The key is kept in memory, so leaving or reloading the form loses it; a later submission may create another job.
 

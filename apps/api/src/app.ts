@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import { z } from "zod";
 import type { Pool } from "pg";
 import { streamJobEvents } from "./event-stream.js";
-import { createJob, getJob, getJobEvents, listJobs, IdempotencyConflictError } from "@durableflow/database";
+import { createJob, getJob, getJobAttempts, getJobEvents, listJobs, IdempotencyConflictError } from "@durableflow/database";
 
 // Only these trusted job types and payload shapes can enter the queue.
 const jobSchema = z.discriminatedUnion("jobType", [
@@ -102,6 +102,19 @@ export function buildApp(pool: Pool) {
     if (!job) return reply.code(404).send({ error: "Job not found" });
     return job;
   }); 
+
+  app.get("/api/v1/jobs/:id/attempts", async (request, reply) => {
+    const params = z.object({ id: z.uuid() }).safeParse(request.params);
+    if (!params.success) return reply.code(400).send({ error: "Invalid job ID" });
+    const query = z.strictObject({
+      after: z.string().regex(/^(0|[1-9][0-9]{0,9})$/).transform(Number).refine((n) => n <= 2147483647).default(0),
+      limit: z.string().regex(/^[1-9][0-9]{0,2}$/).transform(Number).refine((n) => n <= 100).default(100),
+    }).safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "Invalid attempt pagination" });
+    const page = await getJobAttempts(pool, params.data.id, query.data.after, query.data.limit);
+    if (!page) return reply.code(404).send({ error: "Job not found" });
+    return page;
+  });
 
   app.get("/api/v1/jobs/:id/events", async (request, reply) => {
     const params = z.object({ id: z.uuid() }).safeParse(request.params);

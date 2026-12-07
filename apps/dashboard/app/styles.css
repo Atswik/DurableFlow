@@ -103,3 +103,11 @@ td,.job-link strong,.status,.panel-footer,.state-box,.state-box strong,.state-bo
 [data-theme="dark"] .form-divider { background:#363636; }
 [data-theme="dark"] .form-error { color:#ffb4b9; background:#482d35; border-color:#70414b; }
 @media(max-width:650px) { .page-actions { flex-wrap:wrap; justify-content:flex-end; }.create-form { padding:20px; }.form-row { grid-template-columns:1fr; } }
+
+.attempt-list { display:grid; gap:10px; }
+.attempt-warning { margin:0 0 10px; color:#946e32; font-size:13px; line-height:1.4; }
+.attempt-card p { overflow-wrap:anywhere; }
+.attempt-card p:not(:first-of-type) { font-family:inherit; font-size:13px; line-height:1.4; }
+.attempt-card .attempt-error { color:#a8414c; }
+[data-theme="dark"] .attempt-warning { color:#f1cf91; }
+[data-theme="dark"] .attempt-card .attempt-error { color:#ffb4b9; }

@@ -16,6 +16,8 @@ export type JobEvent = {
 };
 export type JobPage = { jobs: JobSummary[]; nextCursor: string | null; hasMore: boolean };
 export type EventPage = { events: JobEvent[]; nextCursor: string; hasMore: boolean };
+export type JobAttempt = { id: string; jobId: string; attemptNo: number; workerId: string; status: string; startedAt: string; endedAt: string | null; durationMs: string | null; errorCode: string | null; errorMessage: string | null };
+export type AttemptPage = { attempts: JobAttempt[]; nextCursor: number; hasMore: boolean };
 
 export class ApiError extends Error {
   constructor(public status: number) { super(status === 404 ? "Job not found" : `Request failed (${status})`); }

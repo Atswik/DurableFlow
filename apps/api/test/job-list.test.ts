@@ -93,3 +93,33 @@ test("list summary shows the latest attempt worker and completed duration", asyn
   assert.equal(job.attemptsStarted, 1);
   assert.equal(job.durationMs, 5000);
 });
+
+test("attempt history is tenant-scoped, paginated, and excludes lease tokens", async () => {
+  const token = randomUUID();
+  await owner.query(`INSERT INTO job_attempts (id, job_id, attempt_no, worker_id, lease_token, status, ended_at, duration_ms, error_code, error_message)
+    VALUES ($1, $2, 1, 'worker-one', $3, 'failed', now(), 1234, 'DEMO_FAILURE', 'Try again'),
+           ($4, $2, 2, 'worker-two', $5, 'succeeded', now(), 300, NULL, NULL)`,
+    [randomUUID(), ids[0], token, randomUUID(), randomUUID()]);
+  const first = await app.inject({ method: "GET", url: `/api/v1/jobs/${ids[0]}/attempts?limit=1` });
+  assert.equal(first.statusCode, 200);
+  const page = first.json();
+  assert.equal(page.hasMore, true);
+  assert.equal(page.nextCursor, 1);
+  assert.equal(page.attempts[0].status, "failed");
+  assert.equal(page.attempts[0].workerId, "worker-one");
+  assert.equal(page.attempts[0].durationMs, "1234");
+  assert.equal(page.attempts[0].errorCode, "DEMO_FAILURE");
+  assert.equal(first.body.includes(token), false);
+  const second = await app.inject({ method: "GET", url: `/api/v1/jobs/${ids[0]}/attempts?limit=1&after=${page.nextCursor}` });
+  assert.equal(second.json().attempts[0].attemptNo, 2);
+  assert.equal(second.json().attempts[0].status, "succeeded");
+  assert.equal(second.json().hasMore, false);
+  const empty = await app.inject({ method: "GET", url: `/api/v1/jobs/${ids[3]}/attempts` });
+  assert.deepEqual(empty.json(), { attempts: [], nextCursor: 0, hasMore: false });
+  for (const id of [ids[5], randomUUID()]) {
+    assert.equal((await app.inject({ method: "GET", url: `/api/v1/jobs/${id}/attempts` })).statusCode, 404);
+  }
+  for (const query of ["after=-1", "after=2147483648", "after=1.5", "limit=0", "limit=101", "extra=1"]) {
+    assert.equal((await app.inject({ method: "GET", url: `/api/v1/jobs/${ids[0]}/attempts?${query}` })).statusCode, 400, query);
+  }
+});
