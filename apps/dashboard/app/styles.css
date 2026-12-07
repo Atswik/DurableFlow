@@ -77,3 +77,29 @@ td,.job-link strong,.status,.panel-footer,.state-box,.state-box strong,.state-bo
 [data-theme="dark"] .notice { color:#f1cf91; background:#493b27; border-color:#705b39; }
 [data-theme="dark"] .timeline li:not(:last-child):before { background:#454545; }
 @media(max-width:650px) { .topbar-actions { gap:10px; }.theme-toggle span { display:none; } }
+
+.page-actions { display:flex; align-items:center; gap:10px; }
+.button-primary { background:#06777d; border-color:#06777d; color:#fff; }
+.button-primary:hover:not(:disabled) { background:#055f64; border-color:#055f64; color:#fff; }
+.create-page { max-width:1000px; }
+.create-panel { max-width:720px; }
+.create-panel .panel-heading { border-bottom:1px solid #f0f1f5; }
+.create-form { display:grid; gap:22px; padding:27px; }
+.create-form h3 { margin:0; font-size:15px; }
+.form-help { margin:7px 0 0; color:#737d8f; font-size:14px; line-height:1.5; }
+.form-field { display:grid; gap:8px; color:#495367; font-size:14px; font-weight:650; }
+.form-field input,.form-field select { width:100%; min-height:43px; padding:10px 12px; border:1px solid #dce1e8; border-radius:7px; background:#fff; color:#20283b; font:inherit; font-weight:400; }
+.form-field small { color:#737d8f; font-size:13px; font-weight:400; line-height:1.45; }
+.form-row { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+.form-divider { height:1px; background:#edf0f3; }
+.form-error { margin:0; padding:12px; color:#983c46; background:#fff0f1; border:1px solid #f4d6d9; border-radius:7px; font-size:14px; line-height:1.5; }
+.form-actions { display:flex; justify-content:flex-end; gap:10px; }
+[data-theme="dark"] .button-primary { background:#06777d; border-color:#06777d; color:#fff; }
+[data-theme="dark"] .button-primary:hover:not(:disabled) { background:#089ca3; border-color:#089ca3; color:#fff; }
+[data-theme="dark"] .create-panel .panel-heading { border-color:#363636; }
+[data-theme="dark"] .form-field { color:#e8e8e8; }
+[data-theme="dark"] .form-field input,[data-theme="dark"] .form-field select { background:#292929; border-color:#484848; color:#e8e8e8; }
+[data-theme="dark"] .form-help,[data-theme="dark"] .form-field small { color:#b4b4b4; }
+[data-theme="dark"] .form-divider { background:#363636; }
+[data-theme="dark"] .form-error { color:#ffb4b9; background:#482d35; border-color:#70414b; }
+@media(max-width:650px) { .page-actions { flex-wrap:wrap; justify-content:flex-end; }.create-form { padding:20px; }.form-row { grid-template-columns:1fr; } }

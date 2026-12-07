@@ -136,6 +136,8 @@ npm run dev:dashboard
 
 Open http://127.0.0.1:3000/jobs. The job list supports filters, pagination, and manual refresh. Select a job to see its details and live event timeline. Start the worker in another terminal to process pending jobs; it also processes existing pending jobs.
 
+Use **Create job** to submit a demo task. If a request fails before the dashboard can confirm its result, retry with the same inputs on the same form: it reuses the submission's idempotency key. The key is kept in memory, so leaving or reloading the form loses it; a later submission may create another job.
+
 The dashboard loads saved events first, then opens an SSE connection. If the connection breaks, it reads saved events after the last sequence number it applied before reconnecting. The dashboard sends API requests through Next.js to the local Fastify server on port 4000. Set `DURABLEFLOW_API_ORIGIN` when starting the dashboard if the API uses a different origin. This is a local development interface, without authentication.
 
 Run the API integration tests with PostgreSQL running:
